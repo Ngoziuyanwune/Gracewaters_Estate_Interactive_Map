@@ -1,0 +1,186 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>Gracewaters Estate Map</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
+<style>
+  #map { height: 100vh; width: 100%; }
+
+  /* Left-hand legend */
+  .legend {
+    background: white;
+    padding: 6px 10px;
+    border-radius: 6px;
+    box-shadow: 0 0 10px rgba(0,0,0,0.3);
+    font-weight: bold;
+  }
+
+  .legend i {
+    width: 18px;
+    height: 18px;
+    display: inline-block;
+    border: 2px solid #000;
+    margin-right: 6px; /* space between color and text */
+  }
+
+  .plot-label {
+    font-weight: bold;
+    color: #000;
+    text-align: center;
+    background: transparent;
+    line-height: 1;
+    pointer-events: none;
+    font-size: 6px;
+  }
+</style>
+</head>
+
+<body>
+<div id="map"></div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+// --- Initialize map ---
+var centerLatLng = [4.806814, 7.084699];
+var map = L.map('map').setView(centerLatLng, 17);
+
+// --- Basemap layers ---
+var googleHybrid = L.tileLayer('http://{s}.google.com/vt/lyrs=y&x={x}&y={y}&z={z}', {
+    maxZoom: 20,
+    subdomains: ['mt0','mt1','mt2','mt3']
+});
+
+var googleStreet = L.tileLayer('http://{s}.google.com/vt/lyrs=m&x={x}&y={y}&z={z}', {
+    maxZoom: 20,
+    subdomains: ['mt0','mt1','mt2','mt3']
+});
+
+var googleSatellite = L.tileLayer('http://{s}.google.com/vt/lyrs=s&x={x}&y={y}&z={z}', {
+    maxZoom: 20,
+    subdomains: ['mt0','mt1','mt2','mt3']
+});
+
+// Add default basemap
+googleHybrid.addTo(map);
+
+// --- Leaflet-style basemap switcher (topright, collapsible by default) ---
+var baseMaps = {
+    "Hybrid": googleHybrid,
+    "Street": googleStreet,
+    "Satellite": googleSatellite
+};
+
+L.control.layers(baseMaps, null, { position: 'topright', collapsed: true }).addTo(map);
+
+// --- Style ---
+function style(feature) {
+    var status = feature.properties["Status"] ? feature.properties["Status"].toLowerCase() : "";
+    switch(status){
+        case "sold": return { color:"#7f0000", fillColor:"#ff3b3b", weight:1.5, fillOpacity:0.9 };
+        case "available": return { color:"#1b5e20", fillColor:"#43a047", weight:1.5, fillOpacity:0.85 };
+        case "reserved": return { color:"#bfa000", fillColor:"#fff176", weight:1.5, fillOpacity:0.9 };
+        default: return { opacity:0, fillOpacity:0 };
+    }
+}
+
+// --- Highlight ---
+var currentHighlight = null;
+function highlightFeature(e) {
+    if(currentHighlight && currentHighlight !== e.target){
+        geojsonLayer.resetStyle(currentHighlight);
+    }
+    currentHighlight = e.target;
+    currentHighlight.setStyle({ weight: 2.5, color: "#000", fillOpacity: 1 });
+    currentHighlight.bringToFront();
+}
+function resetHighlight(e) {
+    if(currentHighlight){
+        geojsonLayer.resetStyle(currentHighlight);
+        currentHighlight = null;
+    }
+}
+
+// --- Popup ---
+function popupContent(feature) {
+    return "<b>Plot ID:</b> " + feature.properties["Plot_id"] +
+           "<br><b>Status:</b> " + feature.properties["Status"] +
+           "<br><b>Plot Type:</b> " + feature.properties["Plot_type"] +
+           "<br><b>Area:</b> " + feature.properties["Area_sqm"] + " sqm";
+}
+
+// --- Labels ---
+var labels = [];
+function addLabels(feature, layer) {
+    if(feature.properties["Plot_id"]){
+        var center = layer.getBounds().getCenter();
+        var label = L.marker(center, {
+            icon: L.divIcon({
+                className: 'plot-label',
+                html: feature.properties["Plot_id"],
+                iconSize: [20, 10]
+            })
+        }).addTo(map);
+        labels.push(label);
+    }
+}
+function updateLabelSizes() {
+    var zoom = map.getZoom();
+    var fontSize = 6 + Math.max(0, zoom - 16);
+    fontSize = Math.min(fontSize, 10);
+    labels.forEach(function(label){
+        var el = label.getElement();
+        if(el) el.style.fontSize = fontSize + 'px';
+    });
+}
+map.on('zoomend', updateLabelSizes);
+
+// --- Feature interaction ---
+function onEachFeature(feature, layer) {
+    var status = feature.properties["Status"] ? feature.properties["Status"].toLowerCase() : "";
+    if(status === "sold" || status === "available" || status === "reserved") {
+        layer.bindPopup(popupContent(feature));
+        addLabels(feature, layer);
+        layer.on({
+            mouseover: function(e){ highlightFeature(e); layer.openPopup(); },
+            mouseout: function(e){ resetHighlight(e); layer.closePopup(); },
+            click: function(e){ layer.openPopup(); }
+        });
+    }
+}
+
+// --- Load GeoJSON ---
+var geojsonLayer;
+fetch("Gracewaters_Estate.geojson")
+.then(res => res.json())
+.then(data => {
+    geojsonLayer = L.geoJSON(data, {
+        style: style,
+        onEachFeature: onEachFeature,
+        filter: function(f){
+            var s = f.properties["Status"] ? f.properties["Status"].toLowerCase() : "";
+            return s === "sold" || s === "available" || s === "reserved";
+        }
+    }).addTo(map);
+
+    var bounds = geojsonLayer.getBounds();
+    map.fitBounds(bounds, { padding: [50, 50], maxZoom: 17 });
+
+    updateLabelSizes();
+})
+.catch(err => console.error("Failed to load GeoJSON:", err));
+
+// --- Left-hand legend ---
+var legend = L.control({position: 'topleft'});
+legend.onAdd = function(map){
+    var div = L.DomUtil.create('div', 'legend');
+    div.innerHTML += '<div><i style="background:#ff3b3b;"></i> Sold</div>';
+    div.innerHTML += '<div><i style="background:#43a047;"></i> Available</div>';
+    div.innerHTML += '<div><i style="background:#fff176;"></i> Reserved</div>';
+    return div;
+};
+legend.addTo(map);
+
+</script>
+</body>
+</html>
